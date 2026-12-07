@@ -1,0 +1,9 @@
+# Project-scoped Codex MCP connection.
+# Start integrations/chatgpt-mcp/server.mjs locally first.
+# Set MCP_AUTH_TOKEN in the environment before launching Codex.
+[mcp_servers.artex]
+url = "http://127.0.0.1:8789/mcp"
+bearer_token_env_var = "MCP_AUTH_TOKEN"
+
+[mcp_servers.openaiDeveloperDocs]
+url = "https://developers.openai.com/mcp"

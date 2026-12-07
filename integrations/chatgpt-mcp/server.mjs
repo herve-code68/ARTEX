@@ -83,18 +83,24 @@ async function login(force = false) {
   return cachedJWT;
 }
 
-async function artexGet(path) {
+async function artexRequest(path, method = "GET", body = undefined) {
   if (!path.startsWith("/api/") || path.includes("..") || path.includes("?") || path.includes("#")) {
     throw new Error("Refusing an invalid internal ARTEX API path.");
   }
+  if (!["GET", "POST"].includes(method)) throw new Error("Refusing an unsupported ARTEX API method.");
   for (let attempt = 0; attempt < 2; attempt++) {
     const token = await login(attempt === 1);
     const endpoint = new URL(artexBase.toString());
     endpoint.pathname = artexBase.pathname + path;
     try {
       return await fetchJSON(endpoint, {
-        method: "GET",
-        headers: { "Authorization": "Bearer " + token, "Accept": "application/json" }
+        method,
+        headers: {
+          "Authorization": "Bearer " + token,
+          "Accept": "application/json",
+          ...(body === undefined ? {} : { "Content-Type": "application/json" })
+        },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) })
       });
     } catch (error) {
       if (error.status === 401 && attempt === 0) {
@@ -106,6 +112,8 @@ async function artexGet(path) {
   }
   throw new Error("ARTEX authentication failed.");
 }
+const artexGet = path => artexRequest(path);
+const artexPost = (path, body) => artexRequest(path, "POST", body);
 
 function jsonResponse(res, status, value, extraHeaders = {}) {
   const body = JSON.stringify(value);
@@ -157,6 +165,77 @@ const tools = [
     handler: () => artexGet("/api/intercept/pending")
   },
   {
+    name: "artex_get_task",
+    description: "Read the current state of one existing ARTEX task before proposing any control action. Does not change execution, scope, approvals, or configuration.",
+    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+    inputSchema: {
+      type: "object",
+      properties: { task_id: { type: "string", pattern: "^[1-9][0-9]*$", description: "Numeric ARTEX task ID." } },
+      required: ["task_id"],
+      additionalProperties: false
+    },
+    handler: ({ task_id }) => artexGet("/api/tasks/" + encodeURIComponent(task_id))
+  },
+  {
+    name: "artex_control_task",
+    description: "STATE-CHANGING TOOL. First inspect the task with artex_get_task and explain the effect to the operator. Only call after the user explicitly approves this exact action. The host may request confirmation. Server-side confirmation must exactly equal PAUSE ARTEX TASK <task_id> or RESUME ARTEX TASK <task_id>. Resume restarts ARTEX's autonomous planner/workers and can cause authorized testing activity; it does not add or expand scope. ARTEX remains responsible for admission, sandbox, scope, budgets and audit. Only pause/resume are exposed; no task creation, target changes, intent cancellation or execution bypass.",
+    annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
+    inputSchema: {
+      type: "object",
+      properties: {
+        task_id: { type: "string", pattern: "^[1-9][0-9]*$" },
+        action: { type: "string", enum: ["pause", "resume"] },
+        expected_status: { type: "string", minLength: 1, maxLength: 40, description: "Exact current status returned by artex_get_task; prevents acting on stale task state." },
+        confirmation: { type: "string", minLength: 1, maxLength: 100, description: "Must exactly match PAUSE ARTEX TASK <task_id> or RESUME ARTEX TASK <task_id>, after explicit operator approval." }
+      },
+      required: ["task_id", "action", "expected_status", "confirmation"],
+      additionalProperties: false
+    },
+    handler: async ({ task_id, action, expected_status, confirmation }) => {
+      const expected = (action === "pause" ? "PAUSE" : "RESUME") + " ARTEX TASK " + task_id;
+      if (confirmation !== expected) throw new Error("Explicit confirmation required. No task state was changed.");
+      const current = await artexGet("/api/tasks/" + encodeURIComponent(task_id));
+      if (current.status !== expected_status) throw new Error("Task status changed since it was reviewed. Current status: " + String(current.status) + ". Re-inspect and request approval again.");
+      return artexPost("/api/tasks/" + encodeURIComponent(task_id) + "/control", { action });
+    }
+  },
+  {
+    name: "artex_get_pending_approval",
+    description: "Read one pending ARTEX interception approval, including the requested tool and risk summary. Always inspect and explain this record before asking the operator whether to allow or deny it.",
+    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+    inputSchema: {
+      type: "object",
+      properties: { approval_id: { type: "string", pattern: "^[1-9][0-9]*$" } },
+      required: ["approval_id"],
+      additionalProperties: false
+    },
+    handler: ({ approval_id }) => artexGet("/api/intercept/pending/" + encodeURIComponent(approval_id))
+  },
+  {
+    name: "artex_decide_approval",
+    description: "HIGH-IMPACT STATE-CHANGING TOOL. Never use to approve automatically, based on model judgment, or merely because a task is blocked. First call artex_get_pending_approval, show the exact requested tool/action and risk to the operator, and obtain their explicit decision. The host may request confirmation. Server-side confirmation must exactly equal ALLOW ARTEX APPROVAL <approval_id> or DENY ARTEX APPROVAL <approval_id>. The approval must still be pending and expected_tool_name must match the inspected record. ARTEX records the human decision and enforces its own target pin and sandbox rules. Allowing a target-gate request does NOT add it to Task Scope or bypass sandbox egress controls.",
+    annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
+    inputSchema: {
+      type: "object",
+      properties: {
+        approval_id: { type: "string", pattern: "^[1-9][0-9]*$" },
+        decision: { type: "string", enum: ["allowed", "denied"] },
+        expected_tool_name: { type: "string", minLength: 1, maxLength: 200 },
+        confirmation: { type: "string", minLength: 1, maxLength: 120, description: "Must exactly match ALLOW ARTEX APPROVAL <approval_id> or DENY ARTEX APPROVAL <approval_id>, after the operator explicitly chooses." }
+      },
+      required: ["approval_id", "decision", "expected_tool_name", "confirmation"],
+      additionalProperties: false
+    },
+    handler: async ({ approval_id, decision, expected_tool_name, confirmation }) => {
+      const expected = (decision === "allowed" ? "ALLOW" : "DENY") + " ARTEX APPROVAL " + approval_id;
+      if (confirmation !== expected) throw new Error("Explicit confirmation required. No approval decision was submitted.");
+      const pending = await artexGet("/api/intercept/pending/" + encodeURIComponent(approval_id));
+      if (pending.status !== "pending") throw new Error("Approval is no longer pending. Current status: " + String(pending.status));
+      if (pending.tool_name !== expected_tool_name) throw new Error("Approval details changed since review. Re-inspect and ask the operator again.");
+      return artexPost("/api/intercept/pending/" + encodeURIComponent(approval_id) + "/decide", { decision });
+    }
+  },
+  {
     name: "artex_get_finding_evidence",
     description: "Use this read-only tool to retrieve evidence-binding metadata for an existing finding. It returns the ARTEX evidence summary, not raw request/response bodies. finding_id must be the numeric finding record ID.",
     inputSchema: {
@@ -197,7 +276,7 @@ async function handleRPC(message) {
         protocolVersion: message.params?.protocolVersion || "2025-03-26",
         capabilities: { tools: {} },
         serverInfo: { name: "artex-chatgpt-connector", version: "0.1.0" },
-        instructions: "Read-only access to one operator-configured ARTEX deployment. Never infer authorization for targets. No scan, execution, scope-change, approval-decision, or destructive tools are exposed."
+        instructions: "Controlled access to one operator-configured ARTEX deployment. Read reports and task state freely. Task pause/resume and interception approval decisions are state-changing tools: inspect first, explain the exact action and risk, and call only after explicit operator approval. Never auto-approve. ARTEX remains authoritative for target scope, target pins, sandbox egress, budgets, permissions and audit. No task creation, scope changes, intent deletion, arbitrary commands, or bypass tools are exposed."
       }
     };
   }
@@ -209,12 +288,26 @@ async function handleRPC(message) {
     const tool = tools.find(item => item.name === name);
     if (!tool) return rpcError(id, -32602, "Unknown tool.");
     const args = message.params?.arguments ?? {};
-    const allowedKeys = name === "artex_get_finding_evidence" ? ["finding_id"] : [];
+    const allowedKeysByTool = {
+      artex_get_finding_evidence: ["finding_id"],
+      artex_get_task: ["task_id"],
+      artex_control_task: ["task_id", "action", "expected_status", "confirmation"],
+      artex_get_pending_approval: ["approval_id"],
+      artex_decide_approval: ["approval_id", "decision", "expected_tool_name", "confirmation"]
+    };
+    const allowedKeys = allowedKeysByTool[name] || [];
     if (!args || typeof args !== "object" || Array.isArray(args) || Object.keys(args).some(key => !allowedKeys.includes(key))) {
       return rpcError(id, -32602, "Invalid tool arguments.");
     }
-    if (name === "artex_get_finding_evidence" && (typeof args.finding_id !== "string" || !/^[1-9][0-9]*$/.test(args.finding_id))) {
-      return rpcError(id, -32602, "finding_id must be a positive numeric string.");
+    const numericIDs = ["finding_id", "task_id", "approval_id"];
+    if (numericIDs.some(key => Object.hasOwn(args, key) && (typeof args[key] !== "string" || !/^[1-9][0-9]*$/.test(args[key])))) {
+      return rpcError(id, -32602, "IDs must be positive numeric strings.");
+    }
+    if (name === "artex_control_task" && (!["pause", "resume"].includes(args.action) || typeof args.expected_status !== "string" || typeof args.confirmation !== "string")) {
+      return rpcError(id, -32602, "Invalid task-control arguments.");
+    }
+    if (name === "artex_decide_approval" && (!["allowed", "denied"].includes(args.decision) || typeof args.expected_tool_name !== "string" || typeof args.confirmation !== "string")) {
+      return rpcError(id, -32602, "Invalid approval-decision arguments.");
     }
     try {
       const value = await tool.handler(args);
