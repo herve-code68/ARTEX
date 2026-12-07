@@ -161,7 +161,7 @@ const tools = [
     description: "Use this read-only tool to retrieve evidence-binding metadata for an existing finding. It returns the ARTEX evidence summary, not raw request/response bodies. finding_id must be the numeric finding record ID.",
     inputSchema: {
       type: "object",
-      properties: { finding_id: { type: "string", pattern: "^[1-9][0-9]*", description: "Numeric ARTEX finding record ID." } },
+      properties: { finding_id: { type: "string", pattern: "^[1-9][0-9]*$", description: "Numeric ARTEX finding record ID." } },
       required: ["finding_id"],
       additionalProperties: false
     },
