@@ -19,9 +19,9 @@ WORKDIR /src/web
 COPY web/package.json web/package-lock.json ./
 # Cache mounts keep npm, Next.js and Go caches between builds, so an update
 # recompiles only what changed. They are not part of the image.
-RUN --mount=type=cache,target=/root/.npm npm ci --ignore-scripts
+RUN --mount=type=cache,id=s/11ea24ff-fc63-4e26-bad9-53721ca927c7-/root/.npm,target=/root/.npm npm ci --ignore-scripts
 COPY web/ ./
-RUN --mount=type=cache,target=/src/web/.next/cache npm run build:static
+RUN --mount=type=cache,id=s/11ea24ff-fc63-4e26-bad9-53721ca927c7-/src/web/.next/cache,target=/src/web/.next/cache npm run build:static
 
 # ------------------------------------------------------------- Go binary ---
 # Pinned to the exact Go release go.mod requires. The official image sets
@@ -41,7 +41,7 @@ ARG TARGETOS
 ARG TARGETARCH
 # Same flags as the release binaries job (ARTEX_COMPRESS=0, -trimpath,
 # -X main.version), driven through build.sh so there is one build path.
-RUN --mount=type=cache,target=/root/.cache/go-build \
+RUN --mount=type=cache,id=s/11ea24ff-fc63-4e26-bad9-53721ca927c7-/root/.cache/go-build,target=/root/.cache/go-build \
     ARTEX_SKIP_FRONTEND=1 \
     ARTEX_SKIP_NPM_CI=1 \
     ARTEX_COMPRESS=0 \
@@ -334,7 +334,7 @@ LABEL org.opencontainers.image.title="ARTEX" \
       org.opencontainers.image.version="${ARTEX_VERSION}" \
       org.opencontainers.image.revision="${ARTEX_REVISION}"
 # persistence points: data/ (traffic index, task files, transcripts) and keys/ (jwt.key, secret.key, via ARTEX_JWT_KEY_DIR)
-VOLUME ["/app/data", "/app/keys"]
+# persistence is provided by mounting volumes at /app/data and /app/keys (docker-compose `volumes:` or a Railway Volume)
 EXPOSE 8787 8788
 ENTRYPOINT ["/app/start.sh"]
 CMD ["-addr", ":8787", "-proxy", ":8788"]
