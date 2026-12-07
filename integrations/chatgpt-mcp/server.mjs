@@ -209,6 +209,13 @@ async function handleRPC(message) {
     const tool = tools.find(item => item.name === name);
     if (!tool) return rpcError(id, -32602, "Unknown tool.");
     const args = message.params?.arguments ?? {};
+    const allowedKeys = name === "artex_get_finding_evidence" ? ["finding_id"] : [];
+    if (!args || typeof args !== "object" || Array.isArray(args) || Object.keys(args).some(key => !allowedKeys.includes(key))) {
+      return rpcError(id, -32602, "Invalid tool arguments.");
+    }
+    if (name === "artex_get_finding_evidence" && (typeof args.finding_id !== "string" || !/^[1-9][0-9]*$/.test(args.finding_id))) {
+      return rpcError(id, -32602, "finding_id must be a positive numeric string.");
+    }
     try {
       const value = await tool.handler(args);
       const serialized = JSON.stringify(value);
