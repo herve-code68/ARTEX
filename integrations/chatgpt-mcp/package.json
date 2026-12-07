@@ -1,8 +1,8 @@
 {
   "name": "artex-chatgpt-mcp",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
-  "description": "Read-only Model Context Protocol adapter for an authenticated ARTEX deployment.",
+  "description": "Guarded Model Context Protocol adapter for an authenticated ARTEX deployment",
   "type": "module",
   "engines": {
     "node": ">=20"
